@@ -1,0 +1,6 @@
+{
+  "name": "DialogMachine Console",
+  "description": "ESP32-S3 AI Agent Management Console with Voice STT/TTS/LLM, Voice Cloning, Knowledge Base RAG, MCP & IoT Skills, and Arduino Firmware Builder.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
