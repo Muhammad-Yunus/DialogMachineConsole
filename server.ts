@@ -5,6 +5,7 @@ import path from 'node:path';
 import express from 'express';
 import multer from 'multer';
 import { ZipArchive } from 'archiver';
+import JSZip from 'jszip';
 import { WebSocketServer } from 'ws';
 import { PDFParse } from 'pdf-parse';
 import { and, desc, eq } from 'drizzle-orm';
@@ -138,11 +139,12 @@ const DEFAULT_ESP32S3_HARDWARE: HardwareConfig = {
     sclPin: 9,
     i2cAddress: '0x3C',
   },
-  pttPin: 0,
+  pttPin: 1,
+  audioTestPin: 2,
+  audioTestSineTone: 0,
   ledPin: 48,
   iotPins: [
     { name: 'relay_1', gpio: 14, type: 'digital_out' },
-    { name: 'fan_pwm', gpio: 18, type: 'pwm' },
   ],
 };
 
@@ -310,7 +312,11 @@ function parseOptionalJsonHeaders(raw: unknown): Record<string, string> | null {
   return clean;
 }
 
-function createFirmwareZipBuffer(params: {
+const GITHUB_FIRMWARE_REPO_URL = 'https://github.com/Muhammad-Yunus/DialogMachineFirmware';
+const GITHUB_FIRMWARE_ZIP_URL =
+  'https://codeload.github.com/Muhammad-Yunus/DialogMachineFirmware/zip/refs/heads/main';
+
+async function createFallbackFirmwareZipBuffer(params: {
   boardId: string;
   sourceCode: string;
   configHeader: string;
@@ -325,19 +331,123 @@ function createFirmwareZipBuffer(params: {
     archive.on('error', (err: Error) => reject(err));
 
     const safeBoard = sanitizeObjectSegment(params.boardId);
-    const folder = `DialogMachine_ESP32S3_${safeBoard}`;
-    archive.append(params.sourceCode, {
-      name: `${folder}/DialogMachine_ESP32S3_${safeBoard}.ino`,
-    });
-    archive.append(params.configHeader, { name: `${folder}/config.h` });
-    archive.append(params.uiHeader, { name: `${folder}/ui_layout.h` });
+    const folder = `DialogMachineFirmware-${safeBoard}`;
+    archive.append(params.sourceCode, { name: `${folder}/src/main.cpp` });
+    archive.append(params.configHeader, { name: `${folder}/src/config.h` });
+    archive.append(params.uiHeader, { name: `${folder}/src/ui_layout.h` });
     archive.append(params.buildLog, { name: `${folder}/build.log` });
     archive.append(
-      `[env:esp32-s3-devkitc-1]\nplatform = espressif32@6.9.0\nboard = esp32-s3-devkitc-1\nframework = arduino\nmonitor_speed = 115200\nbuild_flags =\n  -DARDUINO_USB_MODE=1\n  -DARDUINO_USB_CDC_ON_BOOT=1\n  -DBOARD_HAS_PSRAM\nboard_build.arduino.memory_type = qio_opi\nlib_deps =\n  bblanchon/ArduinoJson@^7.2.1\n  adafruit/Adafruit GFX Library@^1.11.11\n  adafruit/Adafruit ST7735 and ST7735 Library@^1.10.4\n  adafruit/Adafruit SSD1306@^2.5.13\n  adafruit/Adafruit SH110X@^2.1.11\n`,
+      `[env:esp32-s3-devkitc-1]\nplatform = espressif32@6.9.0\nboard = esp32-s3-devkitc-1\nframework = arduino\nmonitor_speed = 115200\nboard_build.arduino.memory_type = qio_qspi\nbuild_flags =\n  -DBOARD_HAS_PSRAM\n  -DARDUINO_USB_MODE=1\n  -DARDUINO_USB_CDC_ON_BOOT=0\nlib_deps =\n  bblanchon/ArduinoJson@^7.2.1\n  adafruit/Adafruit GFX Library@^1.11.11\n  adafruit/Adafruit ST7735 and ST7789 Library@^1.10.4\n  adafruit/Adafruit SSD1306@^2.5.13\n  adafruit/Adafruit SH110X@^2.1.11\n`,
       { name: `${folder}/platformio.ini` }
     );
     void archive.finalize();
   });
+}
+
+async function createFirmwareZipBuffer(params: {
+  boardId: string;
+  sourceCode: string;
+  configHeader: string;
+  uiHeader: string;
+  hasCustomDisplayLayout: boolean;
+  buildLog: string;
+}): Promise<{
+  zipBuffer: Buffer;
+  mainCpp: string;
+  uiHeaderUsed: string;
+  hydratedFromGithub: boolean;
+  githubNote: string;
+}> {
+  const safeBoard = sanitizeObjectSegment(params.boardId);
+  const targetRoot = `DialogMachineFirmware-${safeBoard}`;
+
+  try {
+    const resp = await fetch(GITHUB_FIRMWARE_ZIP_URL, {
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        'User-Agent': 'DialogMachine-Console/2.6.0',
+      },
+    });
+    if (!resp.ok) {
+      throw new Error(`GitHub archive HTTP ${resp.status}`);
+    }
+
+    const rawBytes = Buffer.from(await resp.arrayBuffer());
+    const sourceZip = await JSZip.loadAsync(rawBytes);
+    const outZip = new JSZip();
+
+    let repoPrefix = '';
+    const allNames = Object.keys(sourceZip.files);
+    if (allNames.length > 0) {
+      const firstSlash = allNames[0].indexOf('/');
+      if (firstSlash > 0) {
+        repoPrefix = allNames[0].slice(0, firstSlash + 1);
+      }
+    }
+
+    let extractedMainCpp = params.sourceCode;
+    let repoUiLayout = params.uiHeader;
+
+    for (const [entryName, entry] of Object.entries(sourceZip.files)) {
+      if (entry.dir) continue;
+      const relPath = repoPrefix && entryName.startsWith(repoPrefix)
+        ? entryName.slice(repoPrefix.length)
+        : entryName;
+      if (!relPath || relPath.includes('..')) continue;
+
+      const content = await entry.async('nodebuffer');
+      if (relPath === 'src/main.cpp') {
+        extractedMainCpp = content.toString('utf8');
+      }
+      if (relPath === 'src/ui_layout.h') {
+        repoUiLayout = content.toString('utf8');
+      }
+
+      // Skip old generated config.h if any; we always write the configured src/config.h below
+      if (relPath === 'src/config.h') continue;
+      if (relPath === 'src/ui_layout.h' && params.hasCustomDisplayLayout) continue;
+
+      outZip.file(`${targetRoot}/${relPath}`, content);
+    }
+
+    const uiHeaderUsed = params.hasCustomDisplayLayout ? params.uiHeader : repoUiLayout;
+    const finalLog = `${params.buildLog}\n[GIT] Hydrated project template from ${GITHUB_FIRMWARE_REPO_URL} (main)\n[GIT] Injected configured src/config.h${params.hasCustomDisplayLayout ? ' & compiled custom src/ui_layout.h' : ' (preserved repo default src/ui_layout.h)'}`;
+
+    outZip.file(`${targetRoot}/src/config.h`, params.configHeader);
+    outZip.file(`${targetRoot}/src/ui_layout.h`, uiHeaderUsed);
+    outZip.file(`${targetRoot}/build.log`, finalLog);
+
+    const zipBuffer = await outZip.generateAsync({
+      type: 'nodebuffer',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 9 },
+    });
+
+    return {
+      zipBuffer,
+      mainCpp: extractedMainCpp,
+      uiHeaderUsed,
+      hydratedFromGithub: true,
+      githubNote: finalLog,
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const fallbackLog = `${params.buildLog}\n[WARN] GitHub template fetch fallback (${errMsg}); bundled built-in PlatformIO project.`;
+    const zipBuffer = await createFallbackFirmwareZipBuffer({
+      boardId: params.boardId,
+      sourceCode: params.sourceCode,
+      configHeader: params.configHeader,
+      uiHeader: params.uiHeader,
+      buildLog: fallbackLog,
+    });
+    return {
+      zipBuffer,
+      mainCpp: params.sourceCode,
+      uiHeaderUsed: params.uiHeader,
+      hydratedFromGithub: false,
+      githubNote: fallbackLog,
+    };
+  }
 }
 
 async function startServer() {
@@ -2867,8 +2977,8 @@ async function startServer() {
       const db = getDb();
       const b = req.body || {};
 
-      const boardType = String(b.boardType || 'Bread Compact Wi-Fi');
-      const boardId = String(b.boardId || 'bread-compact-wifi');
+      const boardType = String(b.boardType || 'ESP32-S3-DevKitC-1 N16R8');
+      const boardId = String(b.boardId || 'esp32-s3-devkitc-1');
       const displayModel = (b.displayModel || 'ST7735_128x128') as HardwareConfig['display']['model'];
       const firmwareLanguage = String(b.firmwareLanguage || 'Indonesian');
       const wakeWord = String(b.wakeWord || 'No wake word');
@@ -3034,28 +3144,30 @@ async function startServer() {
         return;
       }
 
-      const buildDurationMs = Date.now() - start;
       const buildId = crypto.randomUUID();
       const prefix = `firmware/${req.user!.id}/${buildId}`;
       const safeBoardId = sanitizeObjectSegment(boardId);
-      const sourceStorageKey = `${prefix}/DialogMachine_${safeBoardId}.ino`;
+      const sourceStorageKey = `${prefix}/main.cpp`;
       const configStorageKey = `${prefix}/config.h`;
       const uiHeaderStorageKey = `${prefix}/ui_layout.h`;
       const logStorageKey = `${prefix}/build.log`;
       const zipStorageKey = `${prefix}/bundle.zip`;
 
-      const zipBuffer = await createFirmwareZipBuffer({
+      const packaged = await createFirmwareZipBuffer({
         boardId,
         sourceCode: bundle.sourceCode,
         configHeader: bundle.configHeader,
         uiHeader: bundle.uiHeader,
+        hasCustomDisplayLayout: Boolean(resolvedDisplayLayout),
         buildLog: bundle.buildLog,
       });
+
+      const buildDurationMs = Date.now() - start;
 
       await Promise.all([
         putObjectToRustFs({
           key: sourceStorageKey,
-          body: bundle.sourceCode,
+          body: packaged.mainCpp,
           contentType: 'text/plain; charset=utf-8',
         }),
         putObjectToRustFs({
@@ -3065,17 +3177,17 @@ async function startServer() {
         }),
         putObjectToRustFs({
           key: uiHeaderStorageKey,
-          body: bundle.uiHeader,
+          body: packaged.uiHeaderUsed,
           contentType: 'text/plain; charset=utf-8',
         }),
         putObjectToRustFs({
           key: logStorageKey,
-          body: bundle.buildLog,
+          body: packaged.githubNote,
           contentType: 'text/plain; charset=utf-8',
         }),
         putObjectToRustFs({
           key: zipStorageKey,
-          body: zipBuffer,
+          body: packaged.zipBuffer,
           contentType: 'application/zip',
         }),
       ]);
@@ -3110,16 +3222,16 @@ async function startServer() {
         userId: req.user!.id,
         deviceId,
         category: 'FIRMWARE',
-        message: `Built ESP32-S3 Arduino firmware (${boardId}, ${displayModel}, UI="${resolvedDisplayLayout?.name || 'Default'}") and uploaded artifacts to RustFS in ${buildDurationMs}ms`,
+        message: `Built ESP32-S3 firmware (${boardId}, ${displayModel}, UI="${resolvedDisplayLayout?.name || 'Default'}", GitHub=${packaged.hydratedFromGithub}) and uploaded artifacts to RustFS in ${buildDurationMs}ms`,
       });
 
       res.status(201).json({
         build: {
           ...savedBuild,
-          sourceCode: bundle.sourceCode,
+          sourceCode: packaged.mainCpp,
           configHeader: bundle.configHeader,
-          uiHeader: bundle.uiHeader,
-          buildLog: bundle.buildLog,
+          uiHeader: packaged.uiHeaderUsed,
+          buildLog: packaged.githubNote,
         },
         deviceJwt,
         warnings: bundle.warnings,
@@ -3168,6 +3280,20 @@ async function startServer() {
     }
   });
 
+  const ensureCompatibleConfigHeader = (rawCfg: string): string => {
+    let out = rawCfg;
+    if (!out.includes('DM_AUDIO_TEST_BUTTON_PIN')) {
+      out += `\n#ifndef DM_AUDIO_TEST_BUTTON_PIN\n#define DM_AUDIO_TEST_BUTTON_PIN 2\n#endif\n#ifndef DM_AUDIO_TEST_SINE_TONE\n#define DM_AUDIO_TEST_SINE_TONE 0\n#endif\n`;
+    }
+    return out;
+  };
+
+  const ensureCompatibleUiHeader = (rawUi: string): string => {
+    if (!rawUi || rawUi.includes('dmNormalizeDisplayStatus')) return rawUi;
+    const helper = `\ninline String dmNormalizeDisplayStatus(const String& status) {\n  if (status == "LISTENING" || status == "TEST REC") return "LISTENING";\n  if (status == "THINKING") return "THINKING";\n  if (status == "SPEAKING") return "SPEAKING";\n  if (status == "WIFI") return "WIFI";\n  if (status == "ERROR" || status.indexOf("ERR") >= 0) return "ERROR";\n  return "READY";\n}\n`;
+    return rawUi.replace('struct DisplayRuntimeState', `${helper}\nstruct DisplayRuntimeState`);
+  };
+
   app.get('/api/firmware/builds/:id/download', requireUserAuth, async (req: AuthenticatedRequest, res) => {
     try {
       const db = getDb();
@@ -3193,7 +3319,7 @@ async function startServer() {
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="DialogMachine_${safeBoardId}.ino"`
+          `attachment; filename="main.cpp"`
         );
         res.send(obj.buffer);
         return;
@@ -3205,9 +3331,10 @@ async function startServer() {
           return;
         }
         const obj = await getObjectFromRustFs(build.configStorageKey);
+        const compatibleConfig = ensureCompatibleConfigHeader(obj.buffer.toString('utf8'));
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.setHeader('Content-Disposition', 'attachment; filename="config.h"');
-        res.send(obj.buffer);
+        res.send(Buffer.from(compatibleConfig, 'utf8'));
         return;
       }
 
@@ -3217,9 +3344,10 @@ async function startServer() {
           return;
         }
         const obj = await getObjectFromRustFs(build.uiHeaderStorageKey);
+        const compatibleUi = ensureCompatibleUiHeader(obj.buffer.toString('utf8'));
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
         res.setHeader('Content-Disposition', 'attachment; filename="ui_layout.h"');
-        res.send(obj.buffer);
+        res.send(Buffer.from(compatibleUi, 'utf8'));
         return;
       }
 
@@ -3228,12 +3356,96 @@ async function startServer() {
         return;
       }
       const obj = await getObjectFromRustFs(build.zipStorageKey);
+      let zipBufferToSend = obj.buffer;
+
+      let needsGitHubUpgrade = false;
+      try {
+        const existingZip = await JSZip.loadAsync(obj.buffer);
+        const entryNames = Object.keys(existingZip.files);
+        const hasMainCpp = entryNames.some((n) => n.endsWith('/src/main.cpp') || n === 'src/main.cpp');
+        const hasLegacyIno = entryNames.some((n) => n.endsWith('.ino'));
+        if (!hasMainCpp || hasLegacyIno) {
+          needsGitHubUpgrade = true;
+        }
+      } catch {
+        needsGitHubUpgrade = true;
+      }
+
+      if (needsGitHubUpgrade) {
+        const [cfgRes, uiRes, srcRes, logRes] = await Promise.all([
+          build.configStorageKey ? getObjectFromRustFs(build.configStorageKey).catch(() => null) : Promise.resolve(null),
+          build.uiHeaderStorageKey ? getObjectFromRustFs(build.uiHeaderStorageKey).catch(() => null) : Promise.resolve(null),
+          build.sourceStorageKey ? getObjectFromRustFs(build.sourceStorageKey).catch(() => null) : Promise.resolve(null),
+          build.logStorageKey ? getObjectFromRustFs(build.logStorageKey).catch(() => null) : Promise.resolve(null),
+        ]);
+
+        const configHeader = ensureCompatibleConfigHeader(
+          cfgRes?.buffer.toString('utf8') || '// Missing config.h'
+        );
+        const uiHeader = ensureCompatibleUiHeader(
+          uiRes?.buffer.toString('utf8') || '// Default UI'
+        );
+        const sourceCode = srcRes?.buffer.toString('utf8') || '';
+        const buildLog = logRes?.buffer.toString('utf8') || `[UPGRADE] Build ${build.id} hydrated from GitHub`;
+
+        const packaged = await createFirmwareZipBuffer({
+          boardId: build.boardId,
+          sourceCode,
+          configHeader,
+          uiHeader,
+          hasCustomDisplayLayout: Boolean(build.displayLayoutId),
+          buildLog,
+        });
+
+        zipBufferToSend = packaged.zipBuffer;
+
+        if (packaged.hydratedFromGithub) {
+          await Promise.all([
+            putObjectToRustFs({
+              key: build.zipStorageKey,
+              body: packaged.zipBuffer,
+              contentType: 'application/zip',
+            }),
+            build.configStorageKey
+              ? putObjectToRustFs({
+                  key: build.configStorageKey,
+                  body: configHeader,
+                  contentType: 'text/plain; charset=utf-8',
+                })
+              : Promise.resolve(),
+            build.sourceStorageKey
+              ? putObjectToRustFs({
+                  key: build.sourceStorageKey,
+                  body: packaged.mainCpp,
+                  contentType: 'text/plain; charset=utf-8',
+                })
+              : Promise.resolve(),
+            build.uiHeaderStorageKey
+              ? putObjectToRustFs({
+                  key: build.uiHeaderStorageKey,
+                  body: packaged.uiHeaderUsed,
+                  contentType: 'text/plain; charset=utf-8',
+                })
+              : Promise.resolve(),
+            build.logStorageKey
+              ? putObjectToRustFs({
+                  key: build.logStorageKey,
+                  body: packaged.githubNote,
+                  contentType: 'text/plain; charset=utf-8',
+                })
+              : Promise.resolve(),
+          ]).catch(() => {
+            // Non-fatal if background cache upgrade fails
+          });
+        }
+      }
+
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="dialogmachine-${safeBoardId}-v${build.firmwareVersion}.zip"`
+        `attachment; filename="DialogMachineFirmware-${safeBoardId}-v${build.firmwareVersion}.zip"`
       );
-      res.send(obj.buffer);
+      res.send(zipBufferToSend);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Download failed.' });
     }

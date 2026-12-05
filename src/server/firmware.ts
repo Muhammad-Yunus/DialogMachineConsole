@@ -96,6 +96,9 @@ export function validateHardwarePinout(cfg: HardwareConfig): {
   }
 
   registerPin(cfg.pttPin, 'PTT_BUTTON');
+  if (cfg.audioTestPin !== undefined && cfg.audioTestPin !== cfg.pttPin) {
+    registerPin(cfg.audioTestPin, 'AUDIO_TEST_BUTTON');
+  }
   if (cfg.ledPin !== cfg.pttPin) {
     registerPin(cfg.ledPin, 'STATUS_LED');
   }
@@ -196,6 +199,15 @@ inline String dmResolveDisplayVars(String tpl, const DisplayRuntimeState& st) {
   tpl.replace("{{iot_relay_1}}", st.iotRelay1);
   tpl.replace("{{time_uptime}}", st.uptimeStr);
   return tpl;
+}
+
+inline String dmNormalizeDisplayStatus(const String& status) {
+  if (status == "LISTENING" || status == "TEST REC") return "LISTENING";
+  if (status == "THINKING") return "THINKING";
+  if (status == "SPEAKING") return "SPEAKING";
+  if (status == "WIFI") return "WIFI";
+  if (status == "ERROR" || status.indexOf("ERR") >= 0) return "ERROR";
+  return "READY";
 }
 
 inline uint16_t dmLerpRgb565(uint16_t c1, uint16_t c2, int step, int totalSteps) {
@@ -552,6 +564,8 @@ ${
 
 // Controls & IoT GPIO Actuators
 #define DM_PTT_BUTTON_PIN ${cfg.pttPin}
+#define DM_AUDIO_TEST_BUTTON_PIN ${cfg.audioTestPin ?? 2}
+#define DM_AUDIO_TEST_SINE_TONE ${cfg.audioTestSineTone ?? 0}
 #define DM_STATUS_LED_PIN ${cfg.ledPin}
 ${(cfg.iotPins || [])
   .map((p) => `#define IOT_PIN_${p.name.toUpperCase().replace(/[^A-Z0-9_]/g, '_')} ${p.gpio}`)

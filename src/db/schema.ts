@@ -57,6 +57,8 @@ export interface HardwareConfig {
     i2cAddress?: string;
   };
   pttPin: number;
+  audioTestPin?: number;
+  audioTestSineTone?: number;
   ledPin: number;
   iotPins: Array<{
     name: string;

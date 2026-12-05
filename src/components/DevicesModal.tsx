@@ -82,11 +82,12 @@ export function DevicesModal({
                 sclPin: 9,
                 i2cAddress: '0x3C',
               },
-        pttPin: 0,
+        pttPin: 1,
+        audioTestPin: 2,
+        audioTestSineTone: 0,
         ledPin: 48,
         iotPins: [
           { name: 'relay_1', gpio: 14, type: 'digital_out' as const },
-          { name: 'fan_pwm', gpio: 18, type: 'pwm' as const },
         ],
       };
 

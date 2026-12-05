@@ -51,12 +51,12 @@ type ModalTab = 'basics' | 'display' | 'audio';
 
 const BOARD_PRESETS = [
   {
-    id: 'bread-compact-wifi',
-    name: 'Bread Compact Wi-Fi (ESP32-S3 + INMP441 + PCM5102A)',
-  },
-  {
     id: 'esp32-s3-devkitc-1',
     name: 'ESP32-S3-DevKitC-1 N16R8',
+  },
+  {
+    id: 'bread-compact-wifi',
+    name: 'Bread Compact Wi-Fi (ESP32-S3 + INMP441 + PCM5102A)',
   },
   {
     id: 'm5stack-cardputer-v11',
@@ -109,7 +109,8 @@ export function FirmwareBuilderView({
   const [oledScl, setOledScl] = useState(9);
   const [oledAddr, setOledAddr] = useState('0x3C');
 
-  const [pttPin, setPttPin] = useState(0);
+  const [pttPin, setPttPin] = useState(1);
+  const [audioTestPin, setAudioTestPin] = useState(2);
   const [ledPin, setLedPin] = useState(48);
   const [relayPin, setRelayPin] = useState(14);
 
@@ -244,6 +245,8 @@ export function FirmwareBuilderView({
           i2cAddress: oledAddr,
         },
         pttPin,
+        audioTestPin,
+        audioTestSineTone: 0,
         ledPin,
         iotPins: [
           { name: 'relay_1', gpio: relayPin, type: 'digital_out' },
@@ -418,7 +421,7 @@ export function FirmwareBuilderView({
                                 className="lg:hidden fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px]"
                                 onClick={() => setDownloadMenuBuildId(null)}
                               />
-                              <div className="fixed inset-x-4 bottom-4 z-50 rounded-2xl p-1.5 lg:p-1 lg:inset-auto lg:absolute lg:right-0 lg:top-full lg:mt-1.5 lg:w-56 lg:rounded-xl lg:z-40 bg-white dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#334155] shadow-xl">
+                              <div className="fixed inset-x-4 bottom-4 z-50 rounded-2xl p-1.5 lg:p-1 lg:inset-auto lg:absolute lg:right-0 lg:top-full lg:mt-1.5 lg:w-60 lg:rounded-xl lg:z-40 bg-white dark:bg-[#1E293B] border border-[#E5E7EB] dark:border-[#334155] shadow-xl">
                                 <div className="lg:hidden px-3 py-2 text-[11.5px] font-semibold text-[#6B7280] border-b border-[#F1F5F9] dark:border-[#334155] mb-1">
                                   Download Firmware Artifacts
                                 </div>
@@ -428,25 +431,12 @@ export function FirmwareBuilderView({
                                     setDownloadMenuBuildId(null);
                                     void downloadProtectedFile(
                                       `/api/firmware/builds/${b.id}/download?format=zip`,
-                                      `dialogmachine-${b.boardId}-v${b.firmwareVersion}.zip`
+                                      `DialogMachineFirmware-${b.boardId}-v${b.firmwareVersion}.zip`
                                     );
                                   }}
                                   className="w-full px-3 py-2 text-left text-[12.5px] rounded-lg hover:bg-[#F3F4F6] dark:hover:bg-[#334155]/60"
                                 >
                                   Full Arduino Project (.zip)
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setDownloadMenuBuildId(null);
-                                    void downloadProtectedFile(
-                                      `/api/firmware/builds/${b.id}/download?format=ino`,
-                                      `DialogMachine_${b.boardId}.ino`
-                                    );
-                                  }}
-                                  className="w-full px-3 py-2 text-left text-[12.5px] rounded-lg hover:bg-[#F3F4F6] dark:hover:bg-[#334155]/60"
-                                >
-                                  Arduino Sketch (.ino)
                                 </button>
                                 <button
                                   type="button"
@@ -459,23 +449,21 @@ export function FirmwareBuilderView({
                                   }}
                                   className="w-full px-3 py-2 text-left text-[12.5px] rounded-lg hover:bg-[#F3F4F6] dark:hover:bg-[#334155]/60"
                                 >
-                                  Header &amp; JWT (config.h)
+                                  Header &amp; JWT Config (.h)
                                 </button>
-                                {b.uiHeaderStorageKey && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setDownloadMenuBuildId(null);
-                                      void downloadProtectedFile(
-                                        `/api/firmware/builds/${b.id}/download?format=ui`,
-                                        'ui_layout.h'
-                                      );
-                                    }}
-                                    className="w-full px-3 py-2 text-left text-[12.5px] rounded-lg hover:bg-[#F3F4F6] dark:hover:bg-[#334155]/60"
-                                  >
-                                    Display UI (ui_layout.h)
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDownloadMenuBuildId(null);
+                                    void downloadProtectedFile(
+                                      `/api/firmware/builds/${b.id}/download?format=ui`,
+                                      'ui_layout.h'
+                                    );
+                                  }}
+                                  className="w-full px-3 py-2 text-left text-[12.5px] rounded-lg hover:bg-[#F3F4F6] dark:hover:bg-[#334155]/60"
+                                >
+                                  Display UI (ui_layout.h)
+                                </button>
                               </div>
                             </>
                           )}
@@ -822,7 +810,7 @@ export function FirmwareBuilderView({
                     </div>
                   ) : null}
 
-                  <div className="border border-[#E5E7EB] dark:border-[#334155] rounded-xl p-4 grid grid-cols-3 gap-3">
+                  <div className="border border-[#E5E7EB] dark:border-[#334155] rounded-xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div>
                       <label className="block text-[11.5px] text-[#6B7280] mb-1">
                         PTT Button GPIO
@@ -831,6 +819,17 @@ export function FirmwareBuilderView({
                         type="number"
                         value={pttPin}
                         onChange={(e) => setPttPin(Number(e.target.value))}
+                        className="w-full h-9 px-2.5 rounded-lg border border-[#E5E7EB] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[13px] font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11.5px] text-[#6B7280] mb-1">
+                        Audio Test GPIO
+                      </label>
+                      <input
+                        type="number"
+                        value={audioTestPin}
+                        onChange={(e) => setAudioTestPin(Number(e.target.value))}
                         className="w-full h-9 px-2.5 rounded-lg border border-[#E5E7EB] dark:border-[#334155] bg-white dark:bg-[#0F172A] text-[13px] font-mono"
                       />
                     </div>
@@ -1034,9 +1033,9 @@ export function FirmwareBuilderView({
                 {(
                   [
                     { id: 'log', label: 'Build Log' },
-                    { id: 'ino', label: 'DialogMachine_ESP32S3.ino' },
-                    { id: 'config', label: 'config.h (JWT & Pins)' },
-                    { id: 'ui', label: 'ui_layout.h (Display UI)' },
+                    { id: 'ino', label: 'src/main.cpp' },
+                    { id: 'config', label: 'src/config.h' },
+                    { id: 'ui', label: 'src/ui_layout.h' },
                   ] as const
                 ).map((tItem) => (
                   <button
@@ -1111,15 +1110,15 @@ export function FirmwareBuilderView({
               </button>
             </div>
             <p className="text-[13px] text-[#4B5563] dark:text-[#CBD5E1] leading-relaxed">
-              Download the complete Arduino / PlatformIO firmware bundle containing{' '}
-              <code className="font-mono">DialogMachine_ESP32S3_{flashBuild.boardId}.ino</code>,{' '}
-              <code className="font-mono">config.h</code> (with your provisioned Device JWT), and{' '}
-              <code className="font-mono">platformio.ini</code>.
+              Download the complete PlatformIO firmware bundle sourced from{' '}
+              <code className="font-mono">Muhammad-Yunus/DialogMachineFirmware</code> with generated{' '}
+              <code className="font-mono">src/config.h</code> (Device JWT &amp; pinout) and{' '}
+              <code className="font-mono">src/ui_layout.h</code> pre-configured.
             </p>
             <pre className="rounded-xl bg-[#0F172A] text-[#E2E8F0] p-3.5 text-[12px] font-mono overflow-x-auto">
 {`# Compile & flash via PlatformIO CLI:
-unzip dialogmachine-${flashBuild.boardId}-v${flashBuild.firmwareVersion}.zip
-cd DialogMachine_ESP32S3_${flashBuild.boardId}
+unzip DialogMachineFirmware-${flashBuild.boardId}-v${flashBuild.firmwareVersion}.zip -d DialogMachineFirmware-${flashBuild.boardId}
+cd DialogMachineFirmware-${flashBuild.boardId}
 pio run --target upload`}
             </pre>
             <div className="flex justify-end gap-2">
@@ -1135,7 +1134,7 @@ pio run --target upload`}
                 onClick={() =>
                   void downloadProtectedFile(
                     `/api/firmware/builds/${flashBuild.id}/download?format=zip`,
-                    `dialogmachine-${flashBuild.boardId}-v${flashBuild.firmwareVersion}.zip`
+                    `DialogMachineFirmware-${flashBuild.boardId}-v${flashBuild.firmwareVersion}.zip`
                   )
                 }
                 className="h-9 px-4 rounded-lg bg-[#1677FF] text-white text-[13px] font-medium inline-flex items-center gap-1.5"
